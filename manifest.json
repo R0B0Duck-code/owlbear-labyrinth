@@ -1,0 +1,8 @@
+{
+  "name": "Labyrinth Tiles",
+  "version": "1.0.0",
+  "manifest_version": 1,
+  "description": "Tokens stick to the Map or Mount tile they are on.",
+  "icon": "/owlbear-labyrinth/icon.svg",
+  "background_url": "/owlbear-labyrinth/background.html"
+}

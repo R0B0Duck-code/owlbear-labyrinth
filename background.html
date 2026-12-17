@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="module">
+import OBR, { isImage } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+
+const TOKEN_LAYERS = ["CHARACTER", "PROP"];
+const TILE_LAYERS = ["MAP", "MOUNT"];
+// The token follows the tile's position and rotation only
+const DISABLED = ["SCALE", "VISIBLE", "DELETE", "LOCKED", "COPY"];
+
+// Center, size and rotation of an image in scene coordinates
+function box(item, dpi) {
+  const k = dpi / item.grid.dpi;
+  const sx = k * item.scale.x, sy = k * item.scale.y;
+  const dx = (item.image.width / 2 - item.grid.offset.x) * sx;
+  const dy = (item.image.height / 2 - item.grid.offset.y) * sy;
+  const a = item.rotation * Math.PI / 180;
+  return {
+    x: item.position.x + dx * Math.cos(a) - dy * Math.sin(a),
+    y: item.position.y + dx * Math.sin(a) + dy * Math.cos(a),
+    w: Math.abs(item.image.width * sx),
+    h: Math.abs(item.image.height * sy),
+    a
+  };
+}
+
+function contains(b, p) {
+  const dx = p.x - b.x, dy = p.y - b.y;
+  const x = dx * Math.cos(b.a) + dy * Math.sin(b.a);
+  const y = -dx * Math.sin(b.a) + dy * Math.cos(b.a);
+  return Math.abs(x) <= b.w / 2 && Math.abs(y) <= b.h / 2;
+}
+
+// Mount beats Map, then the smallest tile wins
+const rank = (t) => (t.layer === "MOUNT" ? 0 : 1);
+const better = (a, b) => rank(a) - rank(b) || (a.area - b.area > 1 ? 1 : b.area - a.area > 1 ? -1 : 0);
+
+async function attach() {
+  if (!(await OBR.scene.isReady())) return;
+  if ((await OBR.player.getRole()) !== "GM") return;
+
+  const dpi = await OBR.scene.grid.getDpi();
+  const items = await OBR.scene.items.getItems();
+  const images = items.filter(isImage);
+  const ids = new Set(items.map((i) => i.id));
+
+  const tiles = images
+    .filter((i) => TILE_LAYERS.includes(i.layer))
+    .map((i) => {
+      const b = box(i, dpi);
+      return { id: i.id, layer: i.layer, box: b, area: b.w * b.h };
+    });
+  const tileById = new Map(tiles.map((t) => [t.id, t]));
+
+  const changes = new Map();
+  for (const token of images) {
+    if (!TOKEN_LAYERS.includes(token.layer)) continue;
+    // Leave tokens alone that are attached to something that is not a tile
+    if (token.attachedTo && ids.has(token.attachedTo) && !tileById.has(token.attachedTo)) continue;
+
+    const center = box(token, dpi);
+    const under = tiles.filter((t) => contains(t.box, center)).sort(better);
+    let target = under[0];
+    // Stay on the current tile unless a clearly better one is underneath
+    const current = under.find((t) => t.id === token.attachedTo);
+    if (current && better(target, current) === 0) target = current;
+
+    if (token.attachedTo !== target?.id) changes.set(token.id, target?.id);
+  }
+  if (!changes.size) return;
+
+  await OBR.scene.items.updateItems([...changes.keys()], (drafts) => {
+    for (const d of drafts) {
+      d.attachedTo = changes.get(d.id);
+      d.disableAttachmentBehavior = DISABLED;
+    }
+  });
+}
+
+let running = false, again = false;
+async function run() {
+  if (running) { again = true; return; }
+  running = true;
+  try {
+    do { again = false; await attach(); } while (again);
+  } catch (e) {
+    console.error("Labyrinth Tiles:", e);
+  } finally {
+    running = false;
+  }
+}
+
+OBR.onReady(() => {
+  OBR.scene.items.onChange(run);
+  OBR.scene.onReadyChange(run);
+  OBR.player.onChange(run);
+  run(); // picks up tokens already on the board
+});
+</script>
